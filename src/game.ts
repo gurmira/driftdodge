@@ -428,6 +428,8 @@ export class DriftDodgeScene extends Phaser.Scene {
   }
 
   private createHud(): void {
+    const displayScale = this.scale.displaySize.width / WIDTH;
+    const runCoinTextX = displayScale < 0.9 ? WIDTH / 2 - 32 : WIDTH / 2;
     this.scoreText = this.add
       .text(28, 24, "00000", {
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
@@ -473,8 +475,8 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(10)
       .setVisible(false);
     this.runCoinText = this.add
-      .text(WIDTH / 2, 58, `GOLD RUSH ${String(0).padStart(3, "0")} / ${GOLD_RUSH_THRESHOLD}`, {
-        fontSize: this.readableFontSize(9),
+      .text(runCoinTextX, 58, `GOLD ${String(0).padStart(3, "0")}/${GOLD_RUSH_THRESHOLD}`, {
+        fontSize: this.readableFontSize(9, 12),
         fontStyle: "bold",
         letterSpacing: 0.8,
         color: "#ffcf5a",
@@ -546,9 +548,9 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setVisible(false);
   }
 
-  private readableFontSize(size: number): string {
+  private readableFontSize(size: number, minimumDisplaySize = 14): string {
     const displayScale = this.scale.displaySize.width / WIDTH;
-    const minimumSize = displayScale > 0 ? Math.ceil(14 / displayScale) : size;
+    const minimumSize = displayScale > 0 ? Math.ceil(minimumDisplaySize / displayScale) : size;
     return `${Math.max(size, minimumSize)}px`;
   }
 
@@ -587,7 +589,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.coinText.setText(`COINS ${count}`);
     this.bankText.setText(`BANK ${String(this.progress.coins).padStart(3, "0")}`).setVisible(true);
     this.runCoinText
-      .setText(`GOLD RUSH ${goldRushProgress} / ${GOLD_RUSH_THRESHOLD}`)
+      .setText(`GOLD ${goldRushProgress}/${GOLD_RUSH_THRESHOLD}`)
       .setVisible(true);
   }
 
