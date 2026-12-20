@@ -36,7 +36,18 @@ const PLAYER_RADIUS = 19;
 const GATE_HEIGHT = 24;
 const MIN_GATE_GAP_WIDTH = 100;
 const PLAYER_GAP_CLEARANCE = 8;
-const MOVING_GATES_SCORE = 400;
+const MAX_EDGE_EXPANSION = 12;
+const MOVING_GATES_SCORE = 1000;
+const EDGE_PULSE_START_SCORE = 1500;
+const GATE_HEIGHT_RAMP_START_SCORE = 1200;
+const GATE_HEIGHT_RAMP_END_SCORE = 2600;
+const ROCKET_START_SCORE = 1000;
+const ROCKET_DURATION = 4.5;
+const ROCKET_FIRE_INTERVAL = 0.6;
+const ROCKET_PROJECTILE_SPEED = 1050;
+const ROCKET_PICKUP_RADIUS = 12;
+const ROCKET_GATE_MIN_GAP_WIDTH = 150;
+const MIN_COINS_TO_REVIVE = 20;
 const GOLD_RUSH_THRESHOLD = 100;
 const GOLD_RUSH_DURATION = 12;
 const GHOST_DURATION = 3;
@@ -46,7 +57,7 @@ const MIN_DIFFICULTY_BALL_SCALE = 0.78;
 const MIN_COIN_GATE_INTERVAL = 2;
 const MAX_COIN_GATE_INTERVAL = 5;
 const MIN_MOVING_GATE_SPEED = 35;
-const MAX_MOVING_GATE_SPEED = 65;
+const MAX_MOVING_GATE_SPEED = 100;
 const COLORS = {
   background: 0x080a18,
   mint: 0x27e5c1,
@@ -61,19 +72,37 @@ interface Gate {
   y: number;
   gapCenter: number;
   gapWidth: number;
+  height: number;
   speed: number;
   horizontalVelocity: number;
+  edgePulseAmplitude: number;
+  edgePulsePhase: number;
+  edgeExpansion: number;
+  openProgress: number;
+  rocketOpened: boolean;
+  rocketTargeted: boolean;
   left: Phaser.GameObjects.Rectangle;
   right: Phaser.GameObjects.Rectangle;
   leftEdge: Phaser.GameObjects.Rectangle;
   rightEdge: Phaser.GameObjects.Rectangle;
   coin?: CoinPickup;
+  rocket?: RocketPickup;
 }
 
 interface CoinPickup {
   sprite: Phaser.GameObjects.Container;
   label: Phaser.GameObjects.Text;
   value: number;
+}
+
+interface RocketPickup {
+  sprite: Phaser.GameObjects.Text;
+  offset: number;
+}
+
+interface RocketProjectile {
+  sprite: Phaser.GameObjects.Rectangle;
+  target: Gate;
 }
 
 type GameState = "loading" | "ready" | "playing" | "revive" | "over" | "shop" | "leaderboard";
@@ -95,6 +124,7 @@ export class DriftDodgeScene extends Phaser.Scene {
   private planetUnlockText!: Phaser.GameObjects.Text;
   private musicToggleText!: Phaser.GameObjects.Text;
   private ghostText!: Phaser.GameObjects.Text;
+  private rocketText!: Phaser.GameObjects.Text;
   private startButtonText!: Phaser.GameObjects.Text;
   private dangerWash!: Phaser.GameObjects.Rectangle;
   private backdropBase!: Phaser.GameObjects.Rectangle;
@@ -110,6 +140,7 @@ export class DriftDodgeScene extends Phaser.Scene {
   private shopSlot: CosmeticSlot = "ball";
   private shopMessage?: Phaser.GameObjects.Text;
   private gates: Gate[] = [];
+  private rocketProjectiles: RocketProjectile[] = [];
   private leftKey?: Phaser.Input.Keyboard.Key;
   private rightKey?: Phaser.Input.Keyboard.Key;
   private aKey?: Phaser.Input.Keyboard.Key;
@@ -126,8 +157,12 @@ export class DriftDodgeScene extends Phaser.Scene {
   private invulnerabilityRemaining = 0;
   private goldRushRemaining = 0;
   private goldRushGapModifier = 0;
+  private rocketActiveRemaining = 0;
+  private rocketFireElapsed = 0;
   private spawnedGateCount = 0;
   private nextCoinGate = 0;
+  private nextRocketGate = 0;
+  private rocketUnlocked = false;
   private nextGoldRushAt = GOLD_RUSH_THRESHOLD;
   private pointerDown = false;
   private dragPointerStartX = 0;
@@ -213,6 +248,10 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.elapsed += dt;
     const previousScore = this.score;
     this.score = Math.floor(this.elapsed * 10);
+    if (previousScore < ROCKET_START_SCORE && this.score >= ROCKET_START_SCORE) {
+      this.rocketUnlocked = true;
+      this.nextRocketGate = this.spawnedGateCount + Phaser.Math.Between(35, 50);
+    }
     const shrinkProgress = Phaser.Math.Clamp(
       (this.score - BALL_SHRINK_START_SCORE) / (BALL_SHRINK_END_SCORE - BALL_SHRINK_START_SCORE),
       0,
@@ -273,11 +312,13 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.player.x = Phaser.Math.Clamp(this.player.x, playerRadius + 8, WIDTH - playerRadius - 8);
 
     this.spawnElapsed += dt;
-    const spawnInterval = Math.max(0.52, 1.12 - this.score * 0.0015);
+    const spawnInterval = Math.max(0.42, 1.12 - this.score * 0.0015);
     if (this.spawnElapsed >= spawnInterval) {
       this.spawnElapsed -= spawnInterval;
       this.spawnGate();
     }
+
+    this.updateRocketEffect(dt);
 
     for (let index = this.gates.length - 1; index >= 0; index -= 1) {
       const gate = this.gates[index];
@@ -290,23 +331,46 @@ export class DriftDodgeScene extends Phaser.Scene {
           gate.horizontalVelocity *= -1;
         }
         gate.gapCenter = Phaser.Math.Clamp(nextGapCenter, minGapCenter, maxGapCenter);
-        const gapLeft = gate.gapCenter - gate.gapWidth / 2;
-        const gapRight = gate.gapCenter + gate.gapWidth / 2;
-        const leftWidth = gapLeft;
-        const rightWidth = WIDTH - gapRight;
-        gate.left.setSize(leftWidth, GATE_HEIGHT).setPosition(leftWidth / 2, gate.y);
-        gate.right
-          .setSize(rightWidth, GATE_HEIGHT)
-          .setPosition(gapRight + rightWidth / 2, gate.y);
-        gate.leftEdge.setPosition(gapLeft, gate.y);
-        gate.rightEdge.setPosition(gapRight, gate.y);
       }
-      gate.left.setY(gate.y);
-      gate.right.setY(gate.y);
-      gate.leftEdge.setY(gate.y);
-      gate.rightEdge.setY(gate.y);
+      gate.edgeExpansion = gate.rocketOpened
+        ? 0
+        : gate.edgePulseAmplitude * (0.5 + Math.sin(this.elapsed * 3 + gate.edgePulsePhase) * 0.5);
+      gate.openProgress = gate.rocketOpened
+        ? Math.min(1, gate.openProgress + dt * 18)
+        : gate.openProgress;
+      const baseGapLeft = gate.gapCenter - gate.gapWidth / 2;
+      const baseGapRight = gate.gapCenter + gate.gapWidth / 2;
+      const safeGapLeft = baseGapLeft + gate.edgeExpansion;
+      const safeGapRight = baseGapRight - gate.edgeExpansion;
+      const openedGapLeft = Phaser.Math.Linear(safeGapLeft, -10, gate.openProgress);
+      const openedGapRight = Phaser.Math.Linear(safeGapRight, WIDTH + 10, gate.openProgress);
+      const gapLeft = gate.rocketOpened ? openedGapLeft : safeGapLeft;
+      const gapRight = gate.rocketOpened ? openedGapRight : safeGapRight;
+      const leftWidth = Phaser.Math.Clamp(baseGapLeft, 0, WIDTH);
+      const rightStart = Phaser.Math.Clamp(baseGapRight, 0, WIDTH);
+      gate.left
+        .setSize(leftWidth, gate.height)
+        .setPosition(leftWidth / 2, gate.y)
+        .setAlpha(gate.rocketOpened ? 1 - gate.openProgress : 1);
+      gate.right
+        .setSize(WIDTH - rightStart, gate.height)
+        .setPosition(rightStart + (WIDTH - rightStart) / 2, gate.y)
+        .setAlpha(gate.rocketOpened ? 1 - gate.openProgress : 1);
+      gate.leftEdge
+        .setSize(Math.max(3, gate.edgeExpansion), gate.height * 0.72)
+        .setPosition(baseGapLeft + gate.edgeExpansion / 2, gate.y)
+        .setVisible(!gate.rocketOpened && gate.edgeExpansion > 0.5)
+        .setAlpha(0.96);
+      gate.rightEdge
+        .setSize(Math.max(3, gate.edgeExpansion), gate.height * 0.72)
+        .setPosition(baseGapRight - gate.edgeExpansion / 2, gate.y)
+        .setVisible(!gate.rocketOpened && gate.edgeExpansion > 0.5)
+        .setAlpha(0.96);
       gate.coin?.sprite.setPosition(gate.gapCenter, gate.y);
       gate.coin?.label.setPosition(gate.gapCenter, gate.y);
+      if (gate.rocket) {
+        gate.rocket.sprite.setPosition(gate.gapCenter + gate.rocket.offset, gate.y);
+      }
 
       const verticalDistance = Math.abs(gate.y - this.player.y);
       if (
@@ -321,20 +385,31 @@ export class DriftDodgeScene extends Phaser.Scene {
         this.collectCoin(coin.value);
       }
 
-      const insideGap =
-        this.player.x - playerRadius > gate.gapCenter - gate.gapWidth / 2 &&
-        this.player.x + playerRadius < gate.gapCenter + gate.gapWidth / 2;
       if (
+        gate.rocket &&
+        verticalDistance <= playerRadius + ROCKET_PICKUP_RADIUS &&
+        Math.abs(this.player.x - (gate.gapCenter + gate.rocket.offset)) <=
+          playerRadius + ROCKET_PICKUP_RADIUS
+      ) {
+        gate.rocket.sprite.destroy();
+        gate.rocket = undefined;
+        this.startRocketEffect();
+      }
+
+      const insideGap =
+        this.player.x - playerRadius > gapLeft && this.player.x + playerRadius < gapRight;
+      if (
+        !gate.rocketOpened &&
         this.invulnerabilityRemaining <= 0 &&
-        verticalDistance < (GATE_HEIGHT + playerRadius * 2) / 2 &&
+        verticalDistance < (gate.height + playerRadius * 2) / 2 &&
         !insideGap
       ) {
-        if (this.runCoins > 0) this.showRevivePrompt();
+        if (this.runCoins >= MIN_COINS_TO_REVIVE) this.showRevivePrompt();
         else this.endRun();
         return;
       }
 
-      if (gate.y > HEIGHT + GATE_HEIGHT) {
+      if (gate.y > HEIGHT + gate.height) {
         this.destroyGate(gate);
         this.gates.splice(index, 1);
       }
@@ -540,6 +615,18 @@ export class DriftDodgeScene extends Phaser.Scene {
         fontStyle: "bold",
         letterSpacing: 1,
         color: "#b9f4ff",
+        stroke: "#080a18",
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setDepth(12)
+      .setVisible(false);
+    this.rocketText = this.add
+      .text(WIDTH / 2, 116, "", {
+        fontSize: this.readableFontSize(12),
+        fontStyle: "bold",
+        fontFamily: '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", Arial, sans-serif',
+        color: "#ffe6a3",
         stroke: "#080a18",
         strokeThickness: 4,
       })
@@ -1086,6 +1173,8 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.spawnElapsed = 0;
     this.spawnedGateCount = 0;
     this.nextCoinGate = Phaser.Math.Between(MIN_COIN_GATE_INTERVAL, MAX_COIN_GATE_INTERVAL);
+    this.nextRocketGate = 0;
+    this.rocketUnlocked = false;
     this.lastGapCenter = WIDTH / 2;
     this.nextGoldRushAt = GOLD_RUSH_THRESHOLD;
     this.goldRushGapModifier = 0;
@@ -1096,6 +1185,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.player.setAlpha(1);
     this.invulnerabilityRemaining = 0;
     this.ghostText.setVisible(false);
+    this.clearRocketEffect();
     this.goldRushRemaining = 0;
     this.goldRushText.setVisible(false);
     this.scoreText.setText("00000");
@@ -1147,7 +1237,8 @@ export class DriftDodgeScene extends Phaser.Scene {
 
   private applyPlayerSize(): void {
     const maxPassableScale =
-      (MIN_GATE_GAP_WIDTH - PLAYER_GAP_CLEARANCE) / (PLAYER_RADIUS * 2);
+      (MIN_GATE_GAP_WIDTH - MAX_EDGE_EXPANSION * 2 - PLAYER_GAP_CLEARANCE) /
+      (PLAYER_RADIUS * 2);
     this.playerSizeScale = Math.min(
       this.difficultyBallScale * this.goldRushBallScale,
       maxPassableScale,
@@ -1155,17 +1246,98 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.player.setScale(this.playerSizeScale);
   }
 
+  private startRocketEffect(): void {
+    this.rocketActiveRemaining = ROCKET_DURATION;
+    this.rocketFireElapsed = ROCKET_FIRE_INTERVAL;
+    this.rocketText.setText("🚀 AUTO FIRE").setVisible(true);
+    playTone(740, 0.14, "square");
+  }
+
+  private updateRocketEffect(dt: number): void {
+    if (this.rocketActiveRemaining > 0) {
+      this.rocketActiveRemaining = Math.max(0, this.rocketActiveRemaining - dt);
+      if (this.rocketActiveRemaining > 0) {
+        this.rocketText
+          .setText(`🚀 AUTO FIRE ${this.rocketActiveRemaining.toFixed(1)}s`)
+          .setVisible(true);
+        this.rocketFireElapsed += dt;
+        if (this.rocketFireElapsed >= ROCKET_FIRE_INTERVAL) {
+          const target = this.gates
+            .filter(
+              (gate) =>
+                gate.y < this.player.y - gate.height / 2 &&
+                !gate.rocketTargeted &&
+                !gate.rocketOpened,
+            )
+            .sort((left, right) => right.y - left.y)[0];
+          if (target) {
+            this.fireRocket(target);
+            this.rocketFireElapsed -= ROCKET_FIRE_INTERVAL;
+          } else {
+            this.rocketFireElapsed = ROCKET_FIRE_INTERVAL;
+          }
+        }
+      } else {
+        this.rocketText.setVisible(false);
+      }
+    }
+
+    for (let index = this.rocketProjectiles.length - 1; index >= 0; index -= 1) {
+      const projectile = this.rocketProjectiles[index];
+      if (!this.gates.includes(projectile.target) || projectile.target.rocketOpened) {
+        projectile.sprite.destroy();
+        this.rocketProjectiles.splice(index, 1);
+        continue;
+      }
+
+      projectile.sprite.y -= ROCKET_PROJECTILE_SPEED * dt;
+      if (projectile.sprite.y <= projectile.target.y + projectile.target.height / 2) {
+        projectile.target.rocketOpened = true;
+        projectile.target.rocketTargeted = false;
+        projectile.sprite.destroy();
+        this.rocketProjectiles.splice(index, 1);
+      }
+    }
+  }
+
+  private fireRocket(target: Gate): void {
+    const sprite = this.add
+      .rectangle(this.player.x, this.player.y - PLAYER_RADIUS, 6, 20, COLORS.gold)
+      .setStrokeStyle(1, 0xfff0a8)
+      .setDepth(6);
+    target.rocketTargeted = true;
+    this.rocketProjectiles.push({ sprite, target });
+  }
+
+  private clearRocketEffect(): void {
+    this.rocketActiveRemaining = 0;
+    this.rocketFireElapsed = 0;
+    this.rocketText.setVisible(false);
+    this.rocketProjectiles.forEach(({ sprite }) => sprite.destroy());
+    this.rocketProjectiles = [];
+  }
+
   private spawnGate(): void {
     const gapTightening = Math.min(48, Math.floor(this.score * 0.08));
-    const minGapWidth = Math.max(
-      MIN_GATE_GAP_WIDTH,
-      164 - gapTightening + this.goldRushGapModifier,
-    );
+    this.spawnedGateCount += 1;
+    const hasRocket =
+      this.rocketUnlocked && this.spawnedGateCount >= this.nextRocketGate;
+    const minGapWidth = Math.max(MIN_GATE_GAP_WIDTH, 164 - gapTightening + this.goldRushGapModifier);
     const maxGapWidth = Math.max(minGapWidth + 12, 176 - gapTightening + this.goldRushGapModifier);
-    const gapWidth = Phaser.Math.Between(minGapWidth, maxGapWidth);
+    const gapWidth = Math.max(
+      hasRocket ? ROCKET_GATE_MIN_GAP_WIDTH : MIN_GATE_GAP_WIDTH,
+      Phaser.Math.Between(minGapWidth, maxGapWidth),
+    );
     const minCenter = gapWidth / 2 + 24;
     const maxCenter = WIDTH - gapWidth / 2 - 24;
-    const maxGapShift = 80 + Math.min(80, Math.floor(this.score * 0.15));
+    const spawnInterval = Math.max(0.42, 1.12 - this.score * 0.0015);
+    const playerMovementSpeed = 360 + Math.min(this.score * 0.25, 150);
+    const maxGapShift = Math.min(
+      80 + Math.min(80, Math.floor(this.score * 0.15)),
+      playerMovementSpeed * spawnInterval -
+        MAX_MOVING_GATE_SPEED * 2 * spawnInterval -
+        PLAYER_GAP_CLEARANCE,
+    );
     const gapCenter = Phaser.Math.Clamp(
       this.lastGapCenter + Phaser.Math.Between(-maxGapShift, maxGapShift),
       minCenter,
@@ -1174,28 +1346,71 @@ export class DriftDodgeScene extends Phaser.Scene {
     const leftWidth = gapCenter - gapWidth / 2;
     const rightX = gapCenter + gapWidth / 2;
     const rightWidth = WIDTH - rightX;
-    const y = -GATE_HEIGHT;
+    const heightProgress = Phaser.Math.Clamp(
+      (this.score - GATE_HEIGHT_RAMP_START_SCORE) /
+        (GATE_HEIGHT_RAMP_END_SCORE - GATE_HEIGHT_RAMP_START_SCORE),
+      0,
+      1,
+    );
+    const height = Math.round(GATE_HEIGHT + 24 * heightProgress);
+    const y = -height;
     const barSkin = getCosmetic(this.progress.equippedCosmetics.bars);
     if (!barSkin) throw new Error("The equipped gate skin is missing from the cosmetic catalog.");
     const color = barSkin.primaryColor;
-    const left = this.add.rectangle(leftWidth / 2, y, leftWidth, GATE_HEIGHT, color).setDepth(2);
+    const left = this.add.rectangle(leftWidth / 2, y, leftWidth, height, color).setDepth(2);
     const right = this.add
-      .rectangle(rightX + rightWidth / 2, y, rightWidth, GATE_HEIGHT, color)
+      .rectangle(rightX + rightWidth / 2, y, rightWidth, height, color)
       .setDepth(2);
     const leftEdge = this.add
-      .rectangle(gapCenter - gapWidth / 2, y, 3, GATE_HEIGHT + 8, barSkin.secondaryColor)
+      .rectangle(gapCenter - gapWidth / 2, y, 3, height + 8, barSkin.secondaryColor)
       .setDepth(2);
     const rightEdge = this.add
-      .rectangle(gapCenter + gapWidth / 2, y, 3, GATE_HEIGHT + 8, barSkin.secondaryColor)
+      .rectangle(gapCenter + gapWidth / 2, y, 3, height + 8, barSkin.secondaryColor)
       .setDepth(2);
+    const movingChance =
+      this.score >= MOVING_GATES_SCORE
+        ? Math.min(0.65, 0.2 + ((this.score - MOVING_GATES_SCORE) / 4000) * 0.45)
+        : 0;
     const horizontalVelocity =
-      this.score >= MOVING_GATES_SCORE && Phaser.Math.Between(0, 1) === 0
-        ? Phaser.Math.Between(MIN_MOVING_GATE_SPEED, MAX_MOVING_GATE_SPEED) *
+      Math.random() < movingChance
+        ? Phaser.Math.Between(MIN_MOVING_GATE_SPEED, Math.min(100, MAX_MOVING_GATE_SPEED + 35)) *
           (Phaser.Math.Between(0, 1) === 0 ? -1 : 1)
         : 0;
-    this.spawnedGateCount += 1;
+    const edgePulseProgress = Phaser.Math.Clamp(
+      (this.score - EDGE_PULSE_START_SCORE) / 800,
+      0,
+      1,
+    );
+    const edgePulseAmplitude = MAX_EDGE_EXPANSION * edgePulseProgress;
     let coin: CoinPickup | undefined;
-    if (this.spawnedGateCount >= this.nextCoinGate) {
+    let rocket: RocketPickup | undefined;
+    if (hasRocket) {
+      const maxOffset = Math.max(
+        20,
+        Math.min(
+          44,
+          gapWidth / 2 - (PLAYER_RADIUS * 1.32 + ROCKET_PICKUP_RADIUS + 8),
+        ),
+      );
+      const offset = maxOffset * (Phaser.Math.Between(0, 1) === 0 ? -1 : 1);
+      const sprite = this.add
+        .text(gapCenter + offset, y, "🚀", {
+          fontSize: this.readableFontSize(24),
+          fontFamily: '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", Arial, sans-serif',
+        })
+        .setOrigin(0.5)
+        .setDepth(5);
+      this.tweens.add({
+        targets: sprite,
+        scale: 1.18,
+        alpha: 0.72,
+        duration: 360,
+        yoyo: true,
+        repeat: -1,
+      });
+      rocket = { sprite, offset };
+      this.nextRocketGate = this.spawnedGateCount + Phaser.Math.Between(30, 45);
+    } else if (this.spawnedGateCount >= this.nextCoinGate) {
       const value = Phaser.Math.Between(1, 10);
       const background = getCosmetic(this.progress.equippedCosmetics.background);
       const planetTheme = background?.planetTheme ?? "earth";
@@ -1231,13 +1446,24 @@ export class DriftDodgeScene extends Phaser.Scene {
       y,
       gapCenter,
       gapWidth,
-      speed: 250 + Math.min(this.score * 0.45, 270),
+      height,
+      speed:
+        250 +
+        Math.min(this.score * 0.45, 270) +
+        Math.min(Math.max(0, this.score - 600) * 0.05, 150),
       horizontalVelocity,
+      edgePulseAmplitude,
+      edgePulsePhase: Phaser.Math.FloatBetween(0, Math.PI * 2),
+      edgeExpansion: 0,
+      openProgress: 0,
+      rocketOpened: false,
+      rocketTargeted: false,
       left,
       right,
       leftEdge,
       rightEdge,
       coin,
+      rocket,
     });
     this.lastGapCenter = gapCenter;
   }
@@ -1262,14 +1488,14 @@ export class DriftDodgeScene extends Phaser.Scene {
       .text(
         WIDTH / 2,
         HEIGHT / 2 - 42,
-        `🪙 +${this.runCoins} gained · 🪙 −${reviveCost} revive fee\n3 sec ghost mode`,
+        `🪙 +${this.runCoins} gained\n🪙 −${reviveCost} revive fee`,
         {
           fontSize: this.readableFontSize(13),
           fontStyle: "bold",
           fontFamily: '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", Arial, sans-serif',
           color: "#ffcf5a",
           align: "center",
-          lineSpacing: 7,
+          lineSpacing: 8,
           wordWrap: { width: WIDTH - 90 },
         },
       )
@@ -1326,6 +1552,7 @@ export class DriftDodgeScene extends Phaser.Scene {
   private endRun(): void {
     this.state = "over";
     this.endGoldRush();
+    this.clearRocketEffect();
     this.invulnerabilityRemaining = 0;
     this.player.setAlpha(1);
     this.ghostText.setVisible(false);
@@ -1408,6 +1635,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     gate.rightEdge.destroy();
     gate.coin?.sprite.destroy();
     gate.coin?.label.destroy();
+    gate.rocket?.sprite.destroy();
   }
 
   private formatScore(score: number): string {
