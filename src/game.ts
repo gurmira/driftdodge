@@ -34,9 +34,15 @@ const HEIGHT = 800;
 const PLAYER_Y = 650;
 const PLAYER_RADIUS = 19;
 const GATE_HEIGHT = 24;
+const MIN_GATE_GAP_WIDTH = 100;
+const PLAYER_GAP_CLEARANCE = 8;
 const MOVING_GATES_SCORE = 400;
 const GOLD_RUSH_THRESHOLD = 100;
 const GOLD_RUSH_DURATION = 12;
+const GHOST_DURATION = 3;
+const BALL_SHRINK_START_SCORE = 300;
+const BALL_SHRINK_END_SCORE = 600;
+const MIN_DIFFICULTY_BALL_SCALE = 0.78;
 const MIN_COIN_GATE_INTERVAL = 2;
 const MAX_COIN_GATE_INTERVAL = 5;
 const MIN_MOVING_GATE_SPEED = 35;
@@ -70,7 +76,7 @@ interface CoinPickup {
   value: number;
 }
 
-type GameState = "loading" | "ready" | "playing" | "over" | "shop" | "leaderboard";
+type GameState = "loading" | "ready" | "playing" | "revive" | "over" | "shop" | "leaderboard";
 type MenuState = "ready" | "over";
 
 export class DriftDodgeScene extends Phaser.Scene {
@@ -88,6 +94,7 @@ export class DriftDodgeScene extends Phaser.Scene {
   private goldRushText!: Phaser.GameObjects.Text;
   private planetUnlockText!: Phaser.GameObjects.Text;
   private musicToggleText!: Phaser.GameObjects.Text;
+  private ghostText!: Phaser.GameObjects.Text;
   private startButtonText!: Phaser.GameObjects.Text;
   private dangerWash!: Phaser.GameObjects.Rectangle;
   private backdropBase!: Phaser.GameObjects.Rectangle;
@@ -114,6 +121,9 @@ export class DriftDodgeScene extends Phaser.Scene {
   private spawnElapsed = 0;
   private lastGapCenter = WIDTH / 2;
   private playerSizeScale = 1;
+  private difficultyBallScale = 1;
+  private goldRushBallScale = 1;
+  private invulnerabilityRemaining = 0;
   private goldRushRemaining = 0;
   private goldRushGapModifier = 0;
   private spawnedGateCount = 0;
@@ -203,6 +213,16 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.elapsed += dt;
     const previousScore = this.score;
     this.score = Math.floor(this.elapsed * 10);
+    const shrinkProgress = Phaser.Math.Clamp(
+      (this.score - BALL_SHRINK_START_SCORE) / (BALL_SHRINK_END_SCORE - BALL_SHRINK_START_SCORE),
+      0,
+      1,
+    );
+    const difficultyBallScale = Phaser.Math.Linear(1, MIN_DIFFICULTY_BALL_SCALE, shrinkProgress);
+    if (difficultyBallScale !== this.difficultyBallScale) {
+      this.difficultyBallScale = difficultyBallScale;
+      this.applyPlayerSize();
+    }
     this.scoreText.setText(this.formatScore(this.score));
     this.dangerWash.setAlpha(Math.min(0.18, this.score / 2200));
     if (this.score > previousScore && this.score > this.progress.bestScore) {
@@ -215,6 +235,19 @@ export class DriftDodgeScene extends Phaser.Scene {
     if (this.goldRushRemaining > 0) {
       this.goldRushRemaining = Math.max(0, this.goldRushRemaining - dt);
       if (this.goldRushRemaining === 0) this.endGoldRush();
+    }
+
+    if (this.invulnerabilityRemaining > 0) {
+      this.invulnerabilityRemaining = Math.max(0, this.invulnerabilityRemaining - dt);
+      if (this.invulnerabilityRemaining > 0) {
+        this.player.setAlpha(0.38 + (Math.sin(this.elapsed * 24) + 1) * 0.16);
+        this.ghostText
+          .setText(`GHOST MODE ${this.invulnerabilityRemaining.toFixed(1)}s`)
+          .setVisible(true);
+      } else {
+        this.player.setAlpha(1);
+        this.ghostText.setVisible(false);
+      }
     }
 
     const paceTier = Math.floor(this.score / 100) + 1;
@@ -291,8 +324,13 @@ export class DriftDodgeScene extends Phaser.Scene {
       const insideGap =
         this.player.x - playerRadius > gate.gapCenter - gate.gapWidth / 2 &&
         this.player.x + playerRadius < gate.gapCenter + gate.gapWidth / 2;
-      if (verticalDistance < (GATE_HEIGHT + playerRadius * 2) / 2 && !insideGap) {
-        this.endRun();
+      if (
+        this.invulnerabilityRemaining <= 0 &&
+        verticalDistance < (GATE_HEIGHT + playerRadius * 2) / 2 &&
+        !insideGap
+      ) {
+        if (this.runCoins > 0) this.showRevivePrompt();
+        else this.endRun();
         return;
       }
 
@@ -393,14 +431,14 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.scoreText = this.add
       .text(28, 24, "00000", {
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: "30px",
+        fontSize: this.readableFontSize(30),
         fontStyle: "bold",
         color: COLORS.text,
       })
       .setDepth(10);
     this.add
       .text(30, 59, "SCORE", {
-        fontSize: "10px",
+        fontSize: this.readableFontSize(10),
         fontStyle: "bold",
         letterSpacing: 3,
         color: COLORS.muted,
@@ -408,7 +446,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(10);
     this.bestText = this.add
       .text(WIDTH - 28, 34, "BEST 00000", {
-        fontSize: "11px",
+        fontSize: this.readableFontSize(11),
         fontStyle: "bold",
         letterSpacing: 1,
         color: COLORS.muted,
@@ -417,7 +455,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(10);
     this.coinText = this.add
       .text(WIDTH - 28, 58, "COINS 000", {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         fontStyle: "bold",
         letterSpacing: 1,
         color: "#ffcf5a",
@@ -426,7 +464,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(10);
     this.bankText = this.add
       .text(WIDTH - 28, 76, "BANK 000", {
-        fontSize: "8px",
+        fontSize: this.readableFontSize(8),
         fontStyle: "bold",
         letterSpacing: 0.8,
         color: COLORS.muted,
@@ -436,7 +474,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setVisible(false);
     this.runCoinText = this.add
       .text(WIDTH / 2, 58, `GOLD RUSH ${String(0).padStart(3, "0")} / ${GOLD_RUSH_THRESHOLD}`, {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         fontStyle: "bold",
         letterSpacing: 0.8,
         color: "#ffcf5a",
@@ -451,7 +489,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setInteractive({ useHandCursor: true });
     this.musicToggleText = this.add
       .text(WIDTH - 67, 102, "", {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         fontStyle: "bold",
         letterSpacing: 0.7,
         color: COLORS.text,
@@ -465,7 +503,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.updateMusicToggle();
     this.paceText = this.add
       .text(WIDTH / 2, 34, "PACE 01", {
-        fontSize: "10px",
+        fontSize: this.readableFontSize(10),
         fontStyle: "bold",
         letterSpacing: 1.5,
         color: "#27e5c1",
@@ -474,7 +512,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(10);
     this.goldRushText = this.add
       .text(WIDTH / 2, 91, "GOLD RUSH!", {
-        fontSize: "12px",
+        fontSize: this.readableFontSize(12),
         fontStyle: "bold",
         letterSpacing: 1.5,
         color: "#ffcf5a",
@@ -484,7 +522,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setVisible(false);
     this.planetUnlockText = this.add
       .text(WIDTH / 2, 137, "", {
-        fontSize: "11px",
+        fontSize: this.readableFontSize(11),
         fontStyle: "bold",
         letterSpacing: 0.8,
         color: "#ffe6a3",
@@ -494,6 +532,24 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setOrigin(0.5)
       .setDepth(12)
       .setVisible(false);
+    this.ghostText = this.add
+      .text(WIDTH / 2, 164, "", {
+        fontSize: this.readableFontSize(12),
+        fontStyle: "bold",
+        letterSpacing: 1,
+        color: "#b9f4ff",
+        stroke: "#080a18",
+        strokeThickness: 4,
+      })
+      .setOrigin(0.5)
+      .setDepth(12)
+      .setVisible(false);
+  }
+
+  private readableFontSize(size: number): string {
+    const displayScale = this.scale.displaySize.width / WIDTH;
+    const minimumSize = displayScale > 0 ? Math.ceil(14 / displayScale) : size;
+    return `${Math.max(size, minimumSize)}px`;
   }
 
   private createPlayer(): void {
@@ -619,7 +675,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     shade.setStrokeStyle(1, 0x344163, 0.8).setDepth(20);
     const eyebrow = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 139, "A QUICK REFLEX ARCADE", {
-        fontSize: "10px",
+        fontSize: this.readableFontSize(10),
         fontStyle: "bold",
         letterSpacing: 3,
         color: "#77edd5",
@@ -628,7 +684,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(21);
     const title = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 87, "DRIFT", {
-        fontSize: "58px",
+        fontSize: this.readableFontSize(58),
         fontStyle: "900",
         letterSpacing: 2,
         color: COLORS.text,
@@ -637,7 +693,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(21);
     const titleAccent = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 30, "/ DODGE", {
-        fontSize: "30px",
+        fontSize: this.readableFontSize(30),
         fontStyle: "bold",
         letterSpacing: 2,
         color: "#27e5c1",
@@ -646,7 +702,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(21);
     const instructions = this.add
       .text(WIDTH / 2, HEIGHT / 2 + 41, "SLIP THROUGH THE GAPS.\nDON'T TOUCH RED.", {
-        fontSize: "12px",
+        fontSize: this.readableFontSize(12),
         fontStyle: "bold",
         align: "center",
         lineSpacing: 9,
@@ -668,7 +724,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.startButtonText = startButtonText;
     const hint = this.add
       .text(WIDTH / 2, HEIGHT / 2 + 179, "TOUCH & DRAG  ·  MOUSE / KEYS", {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         fontStyle: "bold",
         letterSpacing: 1.1,
         color: "#74809d",
@@ -711,7 +767,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     ];
     this.add
       .text(WIDTH / 2, HEIGHT - 34, "ONE MORE RUN?", {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         letterSpacing: 2,
         color: "#697590",
       })
@@ -740,7 +796,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     });
     const text = this.add
       .text(x, y, label, {
-        fontSize: "12px",
+        fontSize: this.readableFontSize(12),
         fontStyle: "bold",
         letterSpacing: 1.5,
         color: textColor,
@@ -768,7 +824,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     panel.setStrokeStyle(1, 0x344163, 0.9).setDepth(20);
     const title = this.add
       .text(WIDTH / 2, 112, "STYLE SHOP", {
-        fontSize: "25px",
+        fontSize: this.readableFontSize(25),
         fontStyle: "bold",
         letterSpacing: 2,
         color: COLORS.text,
@@ -777,7 +833,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(23);
     const balance = this.add
       .text(WIDTH / 2, 150, `YOUR COINS  ${this.progress.coins}`, {
-        fontSize: "12px",
+        fontSize: this.readableFontSize(12),
         fontStyle: "bold",
         letterSpacing: 1,
         color: "#ffcf5a",
@@ -850,7 +906,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       }
       const name = this.add
         .text(94, y - 10, cosmetic.name, {
-          fontSize: "13px",
+          fontSize: this.readableFontSize(13),
           fontStyle: "bold",
           color: COLORS.text,
         })
@@ -866,7 +922,7 @@ export class DriftDodgeScene extends Phaser.Scene {
               : "PLANET THEME"
             : this.shopSlot.toUpperCase(),
           {
-          fontSize: "8px",
+          fontSize: this.readableFontSize(8),
           fontStyle: "bold",
           letterSpacing: 1,
             color: locked ? "#78839c" : COLORS.muted,
@@ -885,7 +941,7 @@ export class DriftDodgeScene extends Phaser.Scene {
               : `NEED ${cosmetic.price}`;
       const action = this.add
         .text(WIDTH - 58, y, actionLabel, {
-          fontSize: "9px",
+          fontSize: this.readableFontSize(9),
           fontStyle: "bold",
           letterSpacing: 0.6,
           color: locked ? "#78839c" : equipped ? "#77edd5" : owned ? "#ffcf5a" : COLORS.text,
@@ -898,7 +954,7 @@ export class DriftDodgeScene extends Phaser.Scene {
 
     this.shopMessage = this.add
       .text(WIDTH / 2, 600, this.shopSlot === "background" ? `BEST SCORE  ${this.progress.bestScore}` : "EARN COINS BY PLAYING RUNS", {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         fontStyle: "bold",
         letterSpacing: 1,
         color: COLORS.muted,
@@ -957,7 +1013,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     panel.setStrokeStyle(1, 0x344163, 0.9).setDepth(20);
     const title = this.add
       .text(WIDTH / 2, 205, "GLOBAL RANKING", {
-        fontSize: "25px",
+        fontSize: this.readableFontSize(25),
         fontStyle: "bold",
         letterSpacing: 1.5,
         color: COLORS.text,
@@ -970,7 +1026,7 @@ export class DriftDodgeScene extends Phaser.Scene {
         385,
         "YOUR SCORE IS SENT TO YOUTUBE\nAFTER EACH RUN.\n\nYOUTUBE HANDLES THE OFFICIAL\nPLAYABLES RANKING IN ITS UI.\n\nTHE SDK DOES NOT LET THE GAME\nDOWNLOAD A LIST OF ALL PLAYERS.\nA LOCAL BROWSER PREVIEW HAS NO\nGLOBAL PLAYER RANKING.",
         {
-          fontSize: "13px",
+          fontSize: this.readableFontSize(13),
           fontStyle: "bold",
           align: "center",
           lineSpacing: 8,
@@ -1031,8 +1087,13 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.lastGapCenter = WIDTH / 2;
     this.nextGoldRushAt = GOLD_RUSH_THRESHOLD;
     this.goldRushGapModifier = 0;
+    this.difficultyBallScale = 1;
+    this.goldRushBallScale = 1;
     this.playerSizeScale = 1;
     this.player.setScale(1);
+    this.player.setAlpha(1);
+    this.invulnerabilityRemaining = 0;
+    this.ghostText.setVisible(false);
     this.goldRushRemaining = 0;
     this.goldRushText.setVisible(false);
     this.scoreText.setText("00000");
@@ -1042,8 +1103,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.dangerWash.setAlpha(0);
     this.player.setPosition(WIDTH / 2, PLAYER_Y);
     this.menuObjects.forEach((object) => object.setVisible(false));
-    this.gameOverObjects.forEach((object) => object.destroy());
-    this.gameOverObjects = [];
+    this.clearGameOverObjects();
     this.gates.forEach((gate) => this.destroyGate(gate));
     this.gates = [];
     startBackgroundMusic();
@@ -1064,8 +1124,8 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.goldRushRemaining = GOLD_RUSH_DURATION;
     const smallBall = Phaser.Math.Between(0, 1) === 0;
     const widerGaps = Phaser.Math.Between(0, 1) === 0;
-    this.playerSizeScale = smallBall ? 0.68 : 1.32;
-    this.player.setScale(this.playerSizeScale);
+    this.goldRushBallScale = smallBall ? 0.68 : 1.32;
+    this.applyPlayerSize();
     this.goldRushGapModifier = widerGaps ? 56 : -36;
     this.goldRushText.setText(
       `GOLD RUSH! ${smallBall ? "SMALL" : "BIG"} BALL · ${widerGaps ? "WIDE" : "NARROW"} GAPS`,
@@ -1078,14 +1138,27 @@ export class DriftDodgeScene extends Phaser.Scene {
   private endGoldRush(): void {
     this.goldRushRemaining = 0;
     this.goldRushGapModifier = 0;
-    this.playerSizeScale = 1;
-    this.player.setScale(1);
+    this.goldRushBallScale = 1;
+    this.applyPlayerSize();
     this.goldRushText.setVisible(false);
+  }
+
+  private applyPlayerSize(): void {
+    const maxPassableScale =
+      (MIN_GATE_GAP_WIDTH - PLAYER_GAP_CLEARANCE) / (PLAYER_RADIUS * 2);
+    this.playerSizeScale = Math.min(
+      this.difficultyBallScale * this.goldRushBallScale,
+      maxPassableScale,
+    );
+    this.player.setScale(this.playerSizeScale);
   }
 
   private spawnGate(): void {
     const gapTightening = Math.min(48, Math.floor(this.score * 0.08));
-    const minGapWidth = Math.max(100, 164 - gapTightening + this.goldRushGapModifier);
+    const minGapWidth = Math.max(
+      MIN_GATE_GAP_WIDTH,
+      164 - gapTightening + this.goldRushGapModifier,
+    );
     const maxGapWidth = Math.max(minGapWidth + 12, 176 - gapTightening + this.goldRushGapModifier);
     const gapWidth = Phaser.Math.Between(minGapWidth, maxGapWidth);
     const minCenter = gapWidth / 2 + 24;
@@ -1133,7 +1206,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       sprite.add([coinFace, decoration]);
       const label = this.add
         .text(gapCenter, y, String(value), {
-          fontSize: "10px",
+          fontSize: this.readableFontSize(10),
           fontStyle: "bold",
           color: "#3a2a05",
         })
@@ -1167,9 +1240,100 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.lastGapCenter = gapCenter;
   }
 
+  private showRevivePrompt(): void {
+    const reviveCost = Math.max(1, Math.ceil(this.runCoins / 4));
+    this.state = "revive";
+    this.pointerDown = false;
+
+    const panel = this.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH - 40, 340, 0x0d1226, 0.97);
+    panel.setStrokeStyle(1, 0x344163, 0.9).setDepth(20);
+    const heading = this.add
+      .text(WIDTH / 2, HEIGHT / 2 - 112, "KEEP GOING?", {
+        fontSize: this.readableFontSize(28),
+        fontStyle: "bold",
+        letterSpacing: 2,
+        color: COLORS.text,
+      })
+      .setOrigin(0.5)
+      .setDepth(21);
+    const details = this.add
+      .text(
+        WIDTH / 2,
+        HEIGHT / 2 - 48,
+        "Spend a quarter of this run's coins\n(rounded up) for 3 seconds of ghost mode.",
+        {
+          fontSize: this.readableFontSize(13),
+          fontStyle: "bold",
+          color: COLORS.muted,
+          align: "center",
+          lineSpacing: 5,
+          wordWrap: { width: WIDTH - 90 },
+        },
+      )
+      .setOrigin(0.5)
+      .setDepth(21);
+    const balance = this.add
+      .text(WIDTH / 2, HEIGHT / 2 + 12, `RUN COINS ${this.runCoins}  ·  COST ${reviveCost}`, {
+        fontSize: this.readableFontSize(14),
+        fontStyle: "bold",
+        color: "#ffcf5a",
+      })
+      .setOrigin(0.5)
+      .setDepth(21);
+    const [revive, reviveText] = this.createActionButton(
+      WIDTH / 2 - 94,
+      HEIGHT / 2 + 76,
+      176,
+      58,
+      `REVIVE · ${reviveCost}`,
+      () => {
+        if (this.state !== "revive") return;
+        this.runCoins -= reviveCost;
+        this.updateRunCoinHud();
+        this.clearGameOverObjects();
+        this.state = "playing";
+        this.invulnerabilityRemaining = GHOST_DURATION;
+        this.ghostText.setText("GHOST MODE 3.0s").setVisible(true);
+        this.player.setAlpha(0.54);
+      },
+    );
+    const [end, endText] = this.createActionButton(
+      WIDTH / 2 + 94,
+      HEIGHT / 2 + 76,
+      176,
+      58,
+      "END RUN",
+      () => {
+        if (this.state !== "revive") return;
+        this.clearGameOverObjects();
+        this.endRun();
+      },
+      0x17213a,
+      COLORS.text,
+    );
+    const hint = this.add
+      .text(WIDTH / 2, HEIGHT / 2 + 128, "END RUN TO KEEP THE REST", {
+        fontSize: this.readableFontSize(10),
+        fontStyle: "bold",
+        letterSpacing: 0.5,
+        color: COLORS.muted,
+      })
+      .setOrigin(0.5)
+      .setDepth(21);
+    this.gameOverObjects = [panel, heading, details, balance, revive, reviveText, end, endText, hint];
+  }
+
+  private clearGameOverObjects(): void {
+    this.gameOverObjects.forEach((object) => object.destroy());
+    this.gameOverObjects = [];
+  }
+
   private endRun(): void {
     this.state = "over";
     this.endGoldRush();
+    this.invulnerabilityRemaining = 0;
+    this.player.setAlpha(1);
+    this.ghostText.setVisible(false);
     this.cameras.main.shake(120, 0.008);
     playTone(130, 0.22, "sawtooth");
     const coinsEarned = this.runCoins;
@@ -1185,7 +1349,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     panel.setStrokeStyle(1, 0x344163, 0.9).setDepth(20);
     const heading = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 98, "RUN OVER", {
-        fontSize: "32px",
+        fontSize: this.readableFontSize(32),
         fontStyle: "bold",
         letterSpacing: 3,
         color: COLORS.text,
@@ -1194,7 +1358,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(21);
     const result = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 48, `SCORE  ${this.formatScore(this.score)}`, {
-        fontSize: "14px",
+        fontSize: this.readableFontSize(14),
         fontStyle: "bold",
         letterSpacing: 1,
         color: "#ffcf5a",
@@ -1203,7 +1367,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       .setDepth(21);
     const reward = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 10, `+${coinsEarned} COINS`, {
-        fontSize: "13px",
+        fontSize: this.readableFontSize(13),
         fontStyle: "bold",
         letterSpacing: 1.5,
         color: "#ffcf5a",
@@ -1222,7 +1386,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     );
     const hint = this.add
       .text(WIDTH / 2, HEIGHT / 2 + 91, "PRESS ENTER TO RETRY", {
-        fontSize: "9px",
+        fontSize: this.readableFontSize(9),
         fontStyle: "bold",
         letterSpacing: 1,
         color: COLORS.muted,

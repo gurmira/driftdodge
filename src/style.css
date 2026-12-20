@@ -47,7 +47,7 @@ body {
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
   border: 1px solid rgba(135, 161, 206, 0.15);
-  border-radius: clamp(0px, 2.5vw, 22px);
+  border-radius: 0;
   box-shadow: 0 28px 90px rgba(0, 0, 0, 0.42), 0 0 80px rgba(39, 229, 193, 0.06);
 }
 
