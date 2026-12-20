@@ -1247,7 +1247,7 @@ export class DriftDodgeScene extends Phaser.Scene {
     this.state = "revive";
     this.pointerDown = false;
 
-    const panel = this.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH - 40, 340, 0x0d1226, 0.97);
+    const panel = this.add.rectangle(WIDTH / 2, HEIGHT / 2, WIDTH - 40, 310, 0x0d1226, 0.97);
     panel.setStrokeStyle(1, 0x344163, 0.9).setDepth(20);
     const heading = this.add
       .text(WIDTH / 2, HEIGHT / 2 - 112, "KEEP GOING?", {
@@ -1261,25 +1261,18 @@ export class DriftDodgeScene extends Phaser.Scene {
     const details = this.add
       .text(
         WIDTH / 2,
-        HEIGHT / 2 - 48,
-        "Spend a quarter of this run's coins\n(rounded up) for 3 seconds of ghost mode.",
+        HEIGHT / 2 - 42,
+        `🪙 +${this.runCoins} gained · 🪙 −${reviveCost} revive fee\n3 sec ghost mode`,
         {
           fontSize: this.readableFontSize(13),
           fontStyle: "bold",
-          color: COLORS.muted,
+          fontFamily: '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", Arial, sans-serif',
+          color: "#ffcf5a",
           align: "center",
-          lineSpacing: 5,
+          lineSpacing: 7,
           wordWrap: { width: WIDTH - 90 },
         },
       )
-      .setOrigin(0.5)
-      .setDepth(21);
-    const balance = this.add
-      .text(WIDTH / 2, HEIGHT / 2 + 12, `RUN COINS ${this.runCoins}  ·  COST ${reviveCost}`, {
-        fontSize: this.readableFontSize(14),
-        fontStyle: "bold",
-        color: "#ffcf5a",
-      })
       .setOrigin(0.5)
       .setDepth(21);
     const [revive, reviveText] = this.createActionButton(
@@ -1287,7 +1280,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       HEIGHT / 2 + 76,
       176,
       58,
-      `REVIVE · ${reviveCost}`,
+      "REVIVE",
       () => {
         if (this.state !== "revive") return;
         this.runCoins -= reviveCost;
@@ -1314,7 +1307,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       COLORS.text,
     );
     const hint = this.add
-      .text(WIDTH / 2, HEIGHT / 2 + 128, "END RUN TO KEEP THE REST", {
+      .text(WIDTH / 2, HEIGHT / 2 + 122, `END RUN BANKS ALL ${this.runCoins}`, {
         fontSize: this.readableFontSize(10),
         fontStyle: "bold",
         letterSpacing: 0.5,
@@ -1322,7 +1315,7 @@ export class DriftDodgeScene extends Phaser.Scene {
       })
       .setOrigin(0.5)
       .setDepth(21);
-    this.gameOverObjects = [panel, heading, details, balance, revive, reviveText, end, endText, hint];
+    this.gameOverObjects = [panel, heading, details, revive, reviveText, end, endText, hint];
   }
 
   private clearGameOverObjects(): void {
